@@ -22,6 +22,11 @@ tools/youtube/**/*.mp3
 # keep the camera's raw AVCHD segments instead of a stitched MP4.
 tools/youtube/**/full-video.mp4
 tools/youtube/**/*.MTS
+# Some gigs arrive as one camera file per song instead (e.g. 2026-11-21 Rohr,
+# 4K, 1–2 GB each) — same reasoning, listed in both spellings because git only
+# matches case-insensitively where core.ignorecase is set.
+tools/youtube/**/*.mp4
+tools/youtube/**/*.MP4
 
 # logs
 npm-debug.log*

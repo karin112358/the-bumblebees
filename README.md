@@ -79,6 +79,12 @@ Reads `create-video-from-mp3.csv` (`file;title;artist;location;date;image`) and 
 
 Reads `split-video.csv` (`from;until;title;artist;location;date`) and cuts one MP4 per song out of the full concert recording — the camera's numbered AVCHD segments (`00000.MTS`, `00001.MTS`, ...) treated as one continuous timeline. Each song gets a lower-third overlay rendered from `video-overlay.svg`, faded in over the opening. Rows with empty timestamps are skipped and reported, so the CSV can be filled in song by song while scrubbing. Output goes to `<gig>/out/split-video/` plus thumbnails.
 
+A gig filmed as one camera file per song (e.g. `2026-11-21 Rohr`) adds a `file` column naming each song's file in the gig folder. Its `from`/`until` then count from that file's start and may stay empty for the whole file. The output keeps the source resolution, so 4K footage stays 4K — expect several minutes of encoding per minute of footage.
+
+An optional `thumb` column (a time, counted like `from`/`until`) adds a 1280×720 YouTube thumbnail `<Title> - The Bumblebees.jpg` next to each video: that frame under the same overlay. Thumbnails are made by `--images-only` too, as long as the footage is in the gig folder.
+
+A gig folder may carry its own `video-overlay.svg`, which then replaces the shared template for that gig only — `2026-11-21 Rohr` uses this for its Soundbox stamp.
+
 ### Shared behavior
 
 - Newest gig folder is picked automatically; pass a folder name to override.

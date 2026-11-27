@@ -1,6 +1,8 @@
 /*
- * Cuts a gig's whole-concert recording into one YouTube-ready MP4 per song,
- * driven by that gig's split-video.csv.
+ * Turns a gig's footage into one YouTube-ready MP4 per song, each with the
+ * overlay faded in over its opening, driven by that gig's split-video.csv. The
+ * footage is either one whole-concert recording that gets cut up, or one camera
+ * file per song.
  *
  *   node tools/youtube/split-video.mjs "2026-07-11 Sierning"   # that gig
  *   node tools/youtube/split-video.mjs                          # newest gig
@@ -17,12 +19,30 @@
  * timestamps into that combined timeline, written as seconds, M:SS, MM:SS or
  * H:MM:SS, each with an optional .ms fraction. Rows whose timestamps are still
  * empty are reported and skipped rather than treated as errors, so the file can
- * be filled in song by song while scrubbing through the recording. Every other
- * %column% token in video-overlay.svg is replaced with the row's value, exactly
- * as create-video-from-mp3.mjs does for covers.
+ * be filled in song by song while scrubbing through the recording.
+ *
+ * A gig filmed song by song instead adds a `file` column (any position):
+ *
+ *   file;from;until;title;artist;location;date
+ *   cream - prince.MP4;;;Cream;Prince;GH Klein Rohr;21. November 2026
+ *
+ * A row with a file name takes its picture and sound from that file in the gig
+ * folder, and its `from`/`until` count from the start of that file instead. Both
+ * may stay empty, meaning the whole file; fill them in to trim a count-in or the
+ * applause. Rows without a file still cut from the recording, so one CSV can mix
+ * both.
+ *
+ * An optional `thumb` column picks a frame for the YouTube thumbnail, counted the
+ * same way as from/until. It becomes "<Title> - The Bumblebees.jpg" (1280×720)
+ * next to the video: that frame under the same overlay. Thumbnails are also
+ * made under --images-only whenever the footage is there, so they can be picked
+ * and redone without encoding a single video. Every other %column% token in video-overlay.svg is replaced with the
+ * row's value, exactly as create-video-from-mp3.mjs does for covers. The template
+ * is the gig folder's own video-overlay.svg when it has one, else the shared
+ * tools/youtube/ one.
  *
  * Each row becomes <gig>/out/split-video/"<Title> - The Bumblebees.mp4": the
- * row's range cut from the recording, with the rendered overlay faded in over
+ * row's range of its source, with the rendered overlay faded in over
  * the opening, held, and faded out (FADE_IN/HOLD/FADE_OUT below). Each tool
  * owns a subfolder of out/, keeping these clear of the identically-named
  * still-image MP4s from create-video-from-mp3.mjs.
@@ -32,7 +52,7 @@
  * videos can never disagree about the logo.
  *
  * --images-only stops after rendering the overlay PNGs and does not need the
- * recording to exist. Without a probeable source the title is fitted against
+ * footage to exist. Without a probeable source the title is fitted against
  * the template's full 1920 px width instead of the source's visible frame
  * width, which is close enough for proofing the design.
  */
@@ -64,7 +84,7 @@ import {
 const RULE_GAP = 24;
 
 const CSV_NAME = 'split-video.csv';
-const TEMPLATE = join(YOUTUBE_DIR, 'video-overlay.svg');
+const TEMPLATE_NAME = 'video-overlay.svg';
 const LOGOS = [
   ['bee', at('src/assets/logo/bee.svg')],
   ['wordmark', at('src/assets/logo/wordmark.svg')],
@@ -114,11 +134,28 @@ if (!existsSync(csvPath)) {
   process.exit(1);
 }
 
+/* A gig can bring its own overlay — e.g. to mark a different event — by placing
+ * a video-overlay.svg next to its CSV; every other gig keeps the shared one, so
+ * re-rendering an older gig never picks up a newer gig's design. */
+const gigTemplate = join(gigDir, TEMPLATE_NAME);
+const TEMPLATE = existsSync(gigTemplate) ? gigTemplate : join(YOUTUBE_DIR, TEMPLATE_NAME);
+
+const songs = readRows(csvPath);
+
+if (songs.length === 0) {
+  console.error(`${csvPath} has a header but no songs.`);
+  process.exit(1);
+}
+
+/* Only rows without a file of their own, and with timestamps filled in, cut
+ * from the continuous recording — a gig filmed song by song has no .MTS at all. */
+const needsRecording = songs.some((s) => !s.file && (s.from || s.until));
+
 const segmentNames = readdirSync(gigDir)
   .filter((name) => /\.mts$/i.test(name))
   .sort();
 
-if (!imagesOnly && segmentNames.length === 0) {
+if (!imagesOnly && needsRecording && segmentNames.length === 0) {
   console.error(`No .MTS files in ${gigDir} — nothing to split.`);
   process.exit(1);
 }
@@ -149,14 +186,6 @@ for (const name of segmentNames) {
 }
 const totalDuration = segments.length > 0 ? clock : null;
 
-/*
- * The recording decides the geometry, and what matters is the picture the
- * viewer sees, not the stored frame: this camera records 1440×1080 with 4:3
- * pixels that players stretch to 1920×1080. Text may only run to that *display*
- * width, scaled to the overlay's 1080-line canvas — a narrower source would
- * lose the overlay's right side at the frame edge (by design, everything it
- * draws is left-aligned), a 16:9 one like this gets the full 1920.
- */
 const video = segments[0] ?? null;
 
 /* Mixed geometry would mean the segments are not one continuous take — the
@@ -169,8 +198,16 @@ if (!imagesOnly && odd) {
   process.exit(1);
 }
 
-const visibleWidth = video ? Math.round((video.width * video.sar * 1080) / video.height) : WIDTH;
-const maxTextWidth = visibleWidth - MARGIN * 2;
+/*
+ * Each song's source decides its geometry, and what matters is the picture the
+ * viewer sees, not the stored frame: the AVCHD camera records 1440×1080 with 4:3
+ * pixels that players stretch to 1920×1080. Text may only run to that *display*
+ * width, scaled to the overlay's 1080-line canvas — a narrower source would
+ * lose the overlay's right side at the frame edge (by design, everything it
+ * draws is left-aligned), a 16:9 one gets the full 1920 at any resolution.
+ */
+const maxTextWidthFor = (info) =>
+  (info ? Math.round((info.width * info.sar * 1080) / info.height) : WIDTH) - MARGIN * 2;
 
 /* ---------------------------------------------------------------------- fonts */
 
@@ -248,14 +285,35 @@ const parseTimestamp = (s) => {
   return hours * 3600 + minutes * 60 + seconds;
 };
 
+/*
+ * ffmpeg input arguments that read `length` seconds starting `at` seconds into a
+ * song's source. A song file is read directly; the recording goes through the
+ * concat demuxer over just the segments the range touches, with the seek
+ * re-based to the first of them. Returns the throwaway list file (or null) for
+ * the caller to delete once ffmpeg is done with it.
+ */
+const openSource = (song, source, at, length, listPath) => {
+  const span = ['-t', length.toFixed(3)];
+  if (song.file) return { args: ['-ss', at.toFixed(3), ...span, '-i', source.path], list: null };
+  const used = segments.filter((s) => s.start < at + length && s.start + s.duration > at);
+  writeFileSync(
+    listPath,
+    used.map((s) => `file '${s.path.replaceAll('\\', '/').replaceAll("'", "'\\''")}'\n`).join(''),
+  );
+  return {
+    args: ['-f', 'concat', '-safe', '0', '-ss', (at - used[0].start).toFixed(3), ...span, '-i', listPath],
+    list: listPath,
+  };
+};
+
+const clockTime = (seconds) => {
+  const h = Math.floor(seconds / 3600);
+  const m = String(Math.floor((seconds % 3600) / 60)).padStart(2, '0');
+  const s = String(Math.floor(seconds % 60)).padStart(2, '0');
+  return `${h}:${m}:${s}`;
+};
+
 /* ---------------------------------------------------------------------- songs */
-
-const songs = readRows(csvPath);
-
-if (songs.length === 0) {
-  console.error(`${csvPath} has a header but no songs.`);
-  process.exit(1);
-}
 
 const templateMtime = statSync(TEMPLATE).mtimeMs;
 const csvMtime = statSync(csvPath).mtimeMs;
@@ -273,15 +331,40 @@ for (const song of songs) {
     continue;
   }
 
-  /* Empty timestamps are how a half-filled setlist looks while scrubbing through
-   * the recording, so they are a notice rather than an error. */
-  if (!song.from && !song.until) {
-    summary.push(`  ~ ${song.title} — from/until not filled in yet`);
-    continue;
+  /*
+   * Where the picture comes from: the row's own file, or a range of the gig's
+   * continuous recording. --images-only tolerates a missing or unreadable file
+   * the same way it tolerates missing segments — it never touches the footage.
+   */
+  let source;
+  if (song.file) {
+    const path = join(gigDir, song.file);
+    const info = existsSync(path) ? probeVideo(path) : null;
+    if (!imagesOnly && (info === null || info.duration === null)) {
+      const why = existsSync(path) ? 'ffprobe could not read' : 'no such file';
+      console.error(`  ! ${song.title}: ${why} ${path}`);
+      process.exitCode = 1;
+      continue;
+    }
+    source = { path, info, duration: info?.duration ?? null, label: song.file };
+  } else {
+    /* Empty timestamps are how a half-filled setlist looks while scrubbing
+     * through the recording, so they are a notice rather than an error. */
+    if (!song.from && !song.until) {
+      summary.push(`  ~ ${song.title} — from/until not filled in yet`);
+      continue;
+    }
+    source = { path: null, info: video, duration: totalDuration, label: 'the recording' };
   }
 
-  const from = parseTimestamp(song.from);
-  const until = parseTimestamp(song.until);
+  /* A song file's empty from/until mean its start and end. An unknown end only
+   * happens under --images-only with the file absent, where nothing is cut. */
+  const from = song.from ? parseTimestamp(song.from) : song.file ? 0 : null;
+  const until = song.until
+    ? parseTimestamp(song.until)
+    : song.file
+      ? (source.duration ?? Number.POSITIVE_INFINITY)
+      : null;
 
   if (from === null || until === null) {
     const bad = from === null ? `from "${song.from}"` : `until "${song.until}"`;
@@ -290,22 +373,22 @@ for (const song of songs) {
     continue;
   }
   if (until <= from) {
-    console.error(`  ! ${song.title}: until (${song.until}) is not after from (${song.from})`);
+    console.error(`  ! ${song.title}: until (${song.until || 'end'}) is not after from (${song.from || 'start'})`);
     process.exitCode = 1;
     continue;
   }
-  if (totalDuration !== null && until > totalDuration + 0.5) {
-    const h = Math.floor(totalDuration / 3600);
-    const m = String(Math.floor((totalDuration % 3600) / 60)).padStart(2, '0');
-    const s = String(Math.floor(totalDuration % 60)).padStart(2, '0');
-    console.error(`  ! ${song.title}: until (${song.until}) is past the end of the recording (${h}:${m}:${s})`);
+  if (source.duration !== null && until > source.duration + 0.5) {
+    console.error(
+      `  ! ${song.title}: until (${song.until}) is past the end of ${source.label} (${clockTime(source.duration)})`,
+    );
     process.exitCode = 1;
     continue;
   }
 
   /* Neighbouring songs legitimately share a little applause or a segue, so an
-   * overlap is pointed out rather than refused. */
-  const overlap = ranges.find((r) => from < r.until && until > r.from);
+   * overlap is pointed out rather than refused. Song files each have their own
+   * timeline, so only cuts from the shared recording can overlap. */
+  const overlap = !song.file && ranges.find((r) => from < r.until && until > r.from);
   if (overlap) {
     console.warn(`  ? ${song.title}: overlaps ${overlap.title} (${song.from}–${song.until})`);
   }
@@ -323,20 +406,44 @@ for (const song of songs) {
     continue;
   }
   seenNames.add(stem);
-  ranges.push({ from, until, title: song.title });
+  if (!song.file) ranges.push({ from, until, title: song.title });
+
+  /* The thumbnail frame, counted like from/until: into the song's own file, or
+   * into the recording's combined timeline. A bad value costs the thumbnail
+   * only, never the video. */
+  let thumbAt = null;
+  if (song.thumb) {
+    thumbAt = parseTimestamp(song.thumb);
+    if (thumbAt === null || (source.duration !== null && thumbAt >= source.duration)) {
+      console.error(`  ! ${song.title}: thumb "${song.thumb}" is not a time inside ${source.label}`);
+      process.exitCode = 1;
+      thumbAt = null;
+    }
+  }
+  /* Grabbing the frame needs the footage, so --images-only without it simply
+   * renders no thumbnail. */
+  const canThumb = thumbAt !== null && (song.file ? source.info !== null : segments.length > 0);
+  const jpg = join(outDir, `${stem}.jpg`);
 
   /* Decided before rendering, not after, because the target is rewritten on every
    * run and comparing against it afterwards would never let anything skip. The
-   * logos count as inputs because they are injected into every overlay. */
+   * logos count as inputs because they are injected into every overlay. A stale
+   * or missing thumbnail alone re-renders the overlay and thumbnail, never the
+   * (much slower) video. */
   const target = imagesOnly ? png : mp4;
   const inputs = [templateMtime, csvMtime, ...logoMtimes];
-  if (!imagesOnly) inputs.push(...segmentMtimes);
+  if (!imagesOnly) inputs.push(...(song.file ? [statSync(source.path).mtimeMs] : segmentMtimes));
 
+  let videoUpToDate = false;
   if (!force && existsSync(target)) {
     const built = statSync(target).mtimeMs;
     if (inputs.every((changed) => built > changed)) {
-      summary.push(`  = ${song.title} — up to date`);
-      continue;
+      const thumbBuilt = existsSync(jpg) ? statSync(jpg).mtimeMs : 0;
+      if (!canThumb || inputs.every((changed) => thumbBuilt > changed)) {
+        summary.push(`  = ${song.title} — up to date`);
+        continue;
+      }
+      videoUpToDate = true;
     }
   }
 
@@ -347,7 +454,7 @@ for (const song of songs) {
     ['original-artist', "'Barlow Condensed', 'Arial Narrow', sans-serif", 44, 2.6],
   ]) {
     const text = readTextOf(svg, id);
-    const fitted = fitFontSize(text, family, size, spacing, maxTextWidth);
+    const fitted = fitFontSize(text, family, size, spacing, maxTextWidthFor(source.info));
     if (fitted !== size) svg = setFontSize(svg, id, fitted);
 
     /* The rule above the title matches exactly the title's rendered box —
@@ -375,19 +482,53 @@ for (const song of songs) {
    * alpha (resvg's canvas is transparent), which the fade below relies on. */
   writeFileSync(png, new Resvg(svg, { font, fitTo: { mode: 'width', value: WIDTH } }).render().asPng());
 
-  if (imagesOnly) {
-    summary.push(`  + ${song.title} — ${stem}.png, ${(statSync(png).size / 1024).toFixed(0)} kB`);
+  /*
+   * YouTube thumbnail: the chosen frame under the same overlay, at YouTube's
+   * recommended 1280×720. The frame is first brought to the overlay's 1920×1080
+   * display size — setsar=1 bakes in the AVCHD camera's stretch — so the overlay
+   * sits exactly where it does in the video.
+   */
+  let thumbNote = '';
+  if (canThumb) {
+    const grab = openSource(song, source, thumbAt, 1, join(outDir, `${stem}.thumb.txt`));
+    const partialJpg = join(outDir, `${stem}.part.jpg`);
+    const shot = encode(
+      [
+        '-y',
+        ...grab.args,
+        '-i', png,
+        '-filter_complex', '[0:v:0]scale=1920:1080,setsar=1[f];[f][1:v]overlay=0:0,scale=1280:720',
+        '-frames:v', '1', '-update', '1', '-q:v', '2',
+        partialJpg,
+      ],
+      partialJpg,
+      jpg,
+    );
+    if (grab.list) rmSync(grab.list, { force: true });
+    if (shot.ok) {
+      thumbNote = `, ${stem}.jpg`;
+    } else {
+      console.error(`  ! ${song.title}: thumbnail failed\n${shot.detail}`);
+      process.exitCode = 1;
+    }
+  }
+
+  if (imagesOnly || videoUpToDate) {
+    const what = videoUpToDate ? 'video up to date' : `${stem}.png, ${(statSync(png).size / 1024).toFixed(0)} kB`;
+    summary.push(`  + ${song.title} — ${what}${thumbNote}`);
     continue;
   }
 
   /*
-   * One pass per song. The song's range may straddle a segment boundary, so the
-   * overlapping segments go through ffmpeg's concat demuxer — a throwaway list
-   * file, because that demuxer only reads its entries from a file — and the
-   * seek is re-based to the first listed segment. -ss before -i seeks fast
-   * (keyframe, then decode-and-discard) and is frame-accurate because
-   * everything is re-encoded anyway; it also resets timestamps to zero, so the
-   * fade times below are song-relative.
+   * One pass per song (openSource above picks the file or the segments). -ss
+   * before -i seeks fast (keyframe, then decode-and-discard) and is
+   * frame-accurate because everything is re-encoded anyway; it also resets
+   * timestamps to zero, so the fade times below are song-relative. The concat
+   * demuxer only reads its entries from a file, hence the throwaway list.
+   *
+   * Streams are picked by index, not by type: newer cameras embed a small MJPEG
+   * preview as a second video stream next to the real one, plus data tracks
+   * (timecode, metadata) that must not be carried over.
    *
    * The overlay PNG needs -loop 1: a single frame reaches EOF immediately and
    * fade would have nothing left to fade. `alpha=1` animates only the alpha
@@ -403,34 +544,31 @@ for (const song of songs) {
    *
    * Real footage, so none of the still-image tricks from create-video-from-mp3
    * apply: default GOP, no stillimage tune. crf 19 is generous against the
-   * camera's source bitrate. The camera records 5.1 AC-3, which is really just
-   * its built-in mics; it is downmixed to stereo and re-encoded to the same
-   * 192k AAC the other tool uses — 192k spread over six channels would be the
-   * worse trade.
+   * camera's source bitrate, and the output keeps the source's resolution, 4K
+   * included. 10-bit sources are SDR (bt709) here and come down to 8-bit
+   * yuv420p, which every player decodes. The AVCHD camera records 5.1 AC-3,
+   * which is really just its built-in mics; everything is downmixed to stereo
+   * and re-encoded to the same 192k AAC the other tool uses — 192k spread over
+   * six channels would be the worse trade.
    */
-  const used = segments.filter((s) => s.start < until && s.start + s.duration > from);
-  const list = join(outDir, `${stem}.segments.txt`);
-  writeFileSync(
-    list,
-    used.map((s) => `file '${s.path.replaceAll('\\', '/').replaceAll("'", "'\\''")}'\n`).join(''),
-  );
+  const input = openSource(song, source, from, until - from, join(outDir, `${stem}.segments.txt`));
 
+  const { height, sar } = source.info;
   const overlayEnd = FADE_IN + HOLD + FADE_OUT;
-  const overlayWidth = 2 * Math.round((WIDTH * (video.height / 1080)) / video.sar / 2);
+  const overlayWidth = 2 * Math.round((WIDTH * (height / 1080)) / sar / 2);
   const filter =
-    `[1:v]format=rgba,scale=${overlayWidth}:${video.height},` +
+    `[1:v]format=rgba,scale=${overlayWidth}:${height},` +
     `fade=t=in:st=0:d=${FADE_IN}:alpha=1,` +
     `fade=t=out:st=${FADE_IN + HOLD}:d=${FADE_OUT}:alpha=1[ov];` +
-    `[0:v][ov]overlay=0:0:eof_action=pass:enable='lte(t,${overlayEnd + 0.1})'[v]`;
+    `[0:v:0][ov]overlay=0:0:eof_action=pass:enable='lte(t,${overlayEnd + 0.1})'[v]`;
 
   const result = encode(
     [
       '-y',
-      '-f', 'concat', '-safe', '0',
-      '-ss', (from - used[0].start).toFixed(3), '-t', (until - from).toFixed(3), '-i', list,
+      ...input.args,
       '-loop', '1', '-framerate', '30', '-i', png,
       '-filter_complex', filter,
-      '-map', '[v]', '-map', '0:a',
+      '-map', '[v]', '-map', '0:a:0',
       '-c:v', 'libx264', '-preset', 'medium', '-crf', '19',
       '-profile:v', 'high', '-pix_fmt', 'yuv420p',
       '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-ar', '48000',
@@ -440,7 +578,7 @@ for (const song of songs) {
     partial,
     mp4,
   );
-  rmSync(list, { force: true });
+  if (input.list) rmSync(input.list, { force: true });
 
   if (!result.ok) {
     console.error(`  ! ${song.title}: ffmpeg failed\n${result.detail}`);
@@ -449,7 +587,7 @@ for (const song of songs) {
   }
 
   const mb = (statSync(mp4).size / 1024 / 1024).toFixed(1);
-  summary.push(`  + ${song.title} — ${stem}.mp4, ${mb} MB`);
+  summary.push(`  + ${song.title} — ${stem}.mp4, ${mb} MB${thumbNote}`);
 }
 
 const heading = `${gigName} — ${songs.length} song${songs.length === 1 ? '' : 's'}`;
