@@ -109,6 +109,17 @@ const played = past.filter((show) => !show.data.cancelled).slice(0, PAST_LIMIT);
               </time>
               <span class="past-venue">{show.data.venue}</span>
               <span class="past-place">{show.data.city}</span>
+              {show.data.videoUrl && (
+                <a
+                  class="info past-video"
+                  href={show.data.videoUrl}
+                  target="_blank"
+                  rel="noopener"
+                  aria-label={`Videos vom Konzert: ${show.data.venue} (YouTube)`}
+                >
+                  Videos<span class="arrow" aria-hidden="true">→</span>
+                </a>
+              )}
             </li>
           ))}
         </ul>
@@ -295,8 +306,10 @@ const played = past.filter((show) => !show.data.cancelled).slice(0, PAST_LIMIT);
 
   .past-list li {
     display: grid;
-    /* Fixed venue column: each li is its own grid, so `auto` would misalign the rows. */
-    grid-template-columns: 120px 240px 1fr;
+    /* Fixed venue column: each li is its own grid, so `auto` would misalign the
+       rows. The last column holds the optional "Videos" link; rows without one
+       simply leave it empty. */
+    grid-template-columns: 120px 240px 1fr auto;
     align-items: baseline;
     gap: 24px;
     padding: 12px 20px;
@@ -339,6 +352,11 @@ const played = past.filter((show) => !show.data.cancelled).slice(0, PAST_LIMIT);
     .past-list li {
       grid-template-columns: 1fr;
       gap: 2px;
+    }
+
+    .past-video {
+      justify-self: start;
+      margin-block-start: 6px;
     }
   }
 </style>

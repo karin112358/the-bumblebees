@@ -3,12 +3,14 @@
 # Neuen Termin anlegen: Eintrag unten anhängen. Schema in src/content.config.ts.
 #
 # Pflicht:  id (eindeutig), date (JJJJ-MM-TT, optional mit Uhrzeit "JJJJ-MM-TT HH:MM"), venue, city
-# Optional: country, ticketUrl, infoUrl, soldOut (Standard false), note, notice,
-#           cancelled (Standard false)
+# Optional: country, ticketUrl, infoUrl, videoUrl, soldOut (Standard false), note,
+#           notice, cancelled (Standard false)
 #
 # `note` wird im Design als Tag rechts in der Zeile gerendert, z. B. "Eintritt frei".
 # `notice` wird als eigene Hinweiszeile unter dem Termin gerendert — für längere
 # Ankündigungen, z. B. eine Absage.
+# `videoUrl` verlinkt Aufnahmen vom Konzert, z. B. die YouTube-Playlist. Der Link
+# erscheint unter "Zuletzt gespielt", sobald der Termin vorbei ist.
 # `cancelled: true` heißt: Wir spielen dort nicht. Der Termin taucht dann weder
 # im Archiv vergangener Konzerte noch in den Daten für Google auf.
 # Alles was wie eine Zahl oder Uhrzeit aussieht bitte quoten, z. B. note: "3:42".
@@ -20,6 +22,7 @@
   venue: Schloss Cafe Bar Sierning
   city: Kirchenplatz 1a, 4522 Sierning
   country: Oberösterreich
+  videoUrl: "https://www.youtube.com/playlist?list=PLUS49r5ZEu20"
 
 - id: soundplatz-rohr-2026
   date: 2026-08-28 18:00

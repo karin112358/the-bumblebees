@@ -18,6 +18,9 @@ const shows = defineCollection({
       ticketUrl: z.url().optional(),
       // Rendered as a "Mehr Infos" link in the row, e.g. to a venue's flyer.
       infoUrl: z.url().optional(),
+      // Recordings from the gig, e.g. its YouTube playlist. Rendered as a
+      // "Videos" link in the "Zuletzt gespielt" archive once the show is past.
+      videoUrl: z.url().optional(),
       soldOut: z.boolean().default(false),
       // Rendered as the tag at the right of each show row, e.g. "Eintritt frei".
       note: z.string().optional(),
